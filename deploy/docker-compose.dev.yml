@@ -1,16 +1,21 @@
-# Ideal Casa DEV — stack de datos + backend para Dokploy (intent 006).
+# Ideal Casa DEV — stack de datos + backend para Dokploy (intent 006, DEC-006).
 #
 # Orden obligatorio: este stack se despliega PRIMERO y se espera pipeline
 # correcto + backend healthy antes de desplegar los frontales.
 #
 # Servicios:
-#   db-init     siembra /data/ideal-casa.sqlite en db-data SOLO si falta (una vez)
-#   minio       S3 interno (http://minio:9000), sin puertos ni rutas publicas
-#   minio-init  crea el bucket privado ideal-casa-media y termina
-#   backend     NestJS; lee/escribe la BD (db-data) y las fotos (MinIO por S3)
+#   minio         S3 interno (http://minio:9000), sin puertos ni rutas publicas
+#   minio-init    crea el bucket privado ideal-casa-media y termina
+#   photos-init   carga inicial (TEMPORAL): espeja las fotos del staging del
+#                 host (${PHOTOS_DIR}) al bucket una vez; se retira del compose
+#                 tras verificar E4 y borrar el staging del host
+#   backend       NestJS; lee/escribe la BD en el servicio MySQL dedicado de
+#                 Dokploy (variables DB_* del env de Dokploy) y las fotos (MinIO)
 #
-# Secretos y semillas NO van en Git: las variables llegan del env de Dokploy
-# y la semilla de la BD se monta desde el host (${SEED_DIR}).
+# La BD ya no vive en este compose: es el servicio MySQL de Dokploy del mismo
+# proyecto (patrón fuerteguagua «bd», mysql:8), alcanzado por la red interna
+# dokploy-network con DB_HOST = appName del servicio.
+# Secretos NO van en Git: las variables llegan del env de Dokploy.
 # El dominio temporal del backend lo asigna Dokploy (red dokploy-network);
 # las rutas /api/v1/admin/* se protegen con basic auth en Traefik (DEC-003,
 # HU-010): esas etiquetas se ajustan contra la API de Dokploy al desplegar.
@@ -18,29 +23,6 @@
 name: ideal-casa-dev
 
 services:
-  db-init:
-    image: alpine:3.20
-    volumes:
-      - db-data:/data
-      - ${SEED_DIR:-/opt/ideal-casa/seed}:/seed:ro
-    command:
-      - sh
-      - -c
-      - |
-        set -eu
-        if [ ! -s /data/ideal-casa.sqlite ]; then
-          echo "Sembrando /data/ideal-casa.sqlite desde /seed/ideal-casa.sqlite"
-          cp /seed/ideal-casa.sqlite /data/ideal-casa.sqlite
-        else
-          echo "/data/ideal-casa.sqlite ya existe: no se sobrescribe"
-        fi
-        chown 1000:1000 /data/ideal-casa.sqlite || true
-        chmod 0644 /data/ideal-casa.sqlite || true
-        ls -l /data/ideal-casa.sqlite
-    restart: "no"
-    networks:
-      - ideal-casa-dev
-
   minio:
     image: minio/minio:latest
     command: server /data --console-address ":9001"
@@ -74,6 +56,31 @@ services:
     networks:
       - ideal-casa-dev
 
+  # Carga inicial de fotos (temporal, HU-007): espeja el staging del host al
+  # bucket conservando las claves img/p/... y termina. Sin --remove: en
+  # redespliegues no borra objetos del bucket.
+  photos-init:
+    image: minio/mc:latest
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?define MINIO_ROOT_USER en el env de Dokploy}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?define MINIO_ROOT_PASSWORD en el env de Dokploy}
+    volumes:
+      - ${PHOTOS_DIR:-/opt/ideal-casa/photos}:/photos:ro
+    depends_on:
+      - minio-init
+    entrypoint: >
+      sh -c '
+      until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do
+        echo "MinIO aun no responde; reintentando..."; sleep 2;
+      done;
+      mc mirror --overwrite /photos/img local/ideal-casa-media/img;
+      echo "objetos en bucket:";
+      mc ls --recursive local/ideal-casa-media | wc -l;
+      '
+    restart: "no"
+    networks:
+      - ideal-casa-dev
+
   backend:
     build:
       context: ..
@@ -83,19 +90,22 @@ services:
       NODE_ENV: production
       HOST: 0.0.0.0
       PORT: "3000"
-      DATABASE_PATH: /data/ideal-casa.sqlite
+      # MySQL dedicado de Dokploy (DEC-006): solo desde el env de Dokploy.
+      DB_HOST: ${DB_HOST:?define DB_HOST en el env de Dokploy}
+      DB_PORT: ${DB_PORT:-3306}
+      DB_USER: ${DB_USER:?define DB_USER en el env de Dokploy}
+      DB_PASSWORD: ${DB_PASSWORD:?define DB_PASSWORD en el env de Dokploy}
+      DB_NAME: ${DB_NAME:-ideal_casa}
       MEDIA_S3_ENDPOINT: ${MEDIA_S3_ENDPOINT:-http://minio:9000}
       MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-ideal-casa-media}
       MEDIA_S3_REGION: ${MEDIA_S3_REGION:-us-east-1}
       MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:?define MEDIA_S3_ACCESS_KEY_ID en el env de Dokploy}
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:?define MEDIA_S3_SECRET_ACCESS_KEY en el env de Dokploy}
       MEDIA_S3_FORCE_PATH_STYLE: ${MEDIA_S3_FORCE_PATH_STYLE:-true}
-    volumes:
-      - db-data:/data
     depends_on:
-      db-init:
-        condition: service_completed_successfully
       minio-init:
+        condition: service_completed_successfully
+      photos-init:
         condition: service_completed_successfully
     expose:
       - "3000"
@@ -112,5 +122,4 @@ networks:
     name: ${DOKPLOY_NETWORK:-dokploy-network}
 
 volumes:
-  db-data:
   minio-data:

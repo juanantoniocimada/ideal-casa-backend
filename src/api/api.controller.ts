@@ -31,11 +31,11 @@ export class ApiController {
 
   @Get('categories')
   @ApiOperation({ summary: 'Listar categorías inmobiliarias' })
-  categories() { return { data: this.api.listCategories() }; }
+  async categories() { return { data: await this.api.listCategories() }; }
 
   @Get('filters')
   @ApiOperation({ summary: 'Listar filtros públicos disponibles' })
-  filters() { return { data: this.api.listFilters() }; }
+  async filters() { return { data: await this.api.listFilters() }; }
 
   @Get('home')
   @ApiOperation({ summary: 'Obtener secciones publicadas del inicio con sus inmuebles' })
@@ -77,7 +77,7 @@ export class ApiController {
 
   @Get('media/:id')
   async media(@Param('id', ParseIntPipe) id: number, @Res({ passthrough: true }) response: Response) {
-    const image = this.api.findImage(id) as Record<string, unknown>;
+    const image = await this.api.findImage(id) as Record<string, unknown>;
     if (this.api.mediaS3Enabled()) {
       const key = image.storage_key || image.original_path;
       if (!key) throw new BadRequestException('La ruta de la imagen no está disponible en este servidor.');
@@ -121,7 +121,7 @@ export class ApiController {
 
   @Get('admin/filters')
   @ApiOperation({ summary: 'Listar filtros configurables, incluidos los desactivados' })
-  adminFilters() { return { data: this.api.listFilters(true) }; }
+  async adminFilters() { return { data: await this.api.listFilters(true) }; }
 
   @Post('admin/filters')
   @ApiOperation({ summary: 'Crear definición de filtro' })
@@ -133,7 +133,7 @@ export class ApiController {
 
   @Get('admin/home-sections')
   @ApiOperation({ summary: 'Listar todas las secciones del inicio, publicadas y en borrador' })
-  homeSections() { return { data: this.api.listHomeSections() }; }
+  async homeSections() { return { data: await this.api.listHomeSections() }; }
 
   @Post('admin/home-sections')
   @ApiOperation({ summary: 'Crear sección del inicio con criterios de filtrado' })

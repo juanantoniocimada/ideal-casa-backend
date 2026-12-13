@@ -5,8 +5,8 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import Database from 'better-sqlite3';
-import { SQLITE } from '../database/database.module';
+import { DB } from '../database/database.module';
+import type { DbAdapter } from '../database/db.adapter';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -40,30 +40,26 @@ const SORT_COLUMNS: Record<string, string> = {
 export class ApiService {
   private s3ClientInstance?: S3Client;
 
-  constructor(@Inject(SQLITE) private readonly db: Database.Database) {}
+  constructor(@Inject(DB) private readonly db: DbAdapter) {}
 
-  listCategories() {
-    return this.db
-      .prepare(
-        `SELECT c.id, c.parent_id AS parentId, c.name_original AS name, c.slug_original AS slug,
-                COUNT(pc.property_id) AS propertyCount
-         FROM categories c LEFT JOIN property_categories pc ON pc.category_id = c.id
-         GROUP BY c.id ORDER BY c.name_original COLLATE NOCASE`,
-      )
-      .all();
+  async listCategories() {
+    return this.db.all(
+      `SELECT c.id, c.parent_id AS parentId, c.name_original AS name, c.slug_original AS slug,
+              COUNT(pc.property_id) AS propertyCount
+       FROM categories c LEFT JOIN property_categories pc ON pc.category_id = c.id
+       GROUP BY c.id ORDER BY c.name_original COLLATE NOCASE`,
+    );
   }
 
-  listFilters(includeHidden = false) {
-    const rows = this.db
-      .prepare(
-        `SELECT key, label, value_type AS valueType, options_json AS optionsJson,
-                operators_json AS operatorsJson, is_filterable AS isFilterable,
-                is_public AS isPublic, sort_order AS sortOrder
-         FROM property_filter_definitions
-         WHERE 1 = 1 ${includeHidden ? '' : 'AND is_filterable = 1 AND is_public = 1'}
-         ORDER BY sort_order, label COLLATE NOCASE`,
-      )
-      .all() as Row[];
+  async listFilters(includeHidden = false) {
+    const rows = await this.db.all<Row>(
+      `SELECT key, label, value_type AS valueType, options_json AS optionsJson,
+              operators_json AS operatorsJson, is_filterable AS isFilterable,
+              is_public AS isPublic, sort_order AS sortOrder
+       FROM property_filter_definitions
+       WHERE 1 = 1 ${includeHidden ? '' : 'AND is_filterable = 1 AND is_public = 1'}
+       ORDER BY sort_order, label COLLATE NOCASE`,
+    );
     return rows.map((row) => ({
       key: row.key,
       label: row.label,
@@ -76,8 +72,8 @@ export class ApiService {
     }));
   }
 
-  listProperties(query: Record<string, unknown>, admin = false, includeDisabledFilters = false) {
-    const { where, params } = this.buildWhere(query, admin, includeDisabledFilters);
+  async listProperties(query: Record<string, unknown>, admin = false, includeDisabledFilters = false) {
+    const { where, params } = await this.buildWhere(query, admin, includeDisabledFilters);
     const page = query.page === undefined ? 1 : this.positiveInteger(query.page, 1, 'page');
     const pageSize = Math.min(query.pageSize === undefined ? 24 : this.positiveInteger(query.pageSize, 1, 'pageSize'), 100);
     const sortBy = String(query.sortBy ?? 'reference');
@@ -86,55 +82,52 @@ export class ApiService {
       throw new BadRequestException('Orden no permitido.');
     }
     const order = `${SORT_COLUMNS[sortBy]} ${direction.toUpperCase()}, p.id ASC`;
-    const total = (this.db
-      .prepare(`SELECT COUNT(DISTINCT p.id) AS total FROM properties p ${where}`)
-      .get(...params) as { total: number }).total;
-    const rows = this.db
-      .prepare(
-        `SELECT p.* FROM properties p ${where}
-         ORDER BY ${order} LIMIT ? OFFSET ?`,
-      )
-      .all(...params, pageSize, (page - 1) * pageSize) as Row[];
-    const data = rows.map((row) => {
+    const totalRow = await this.db.get<{ total: number }>(
+      `SELECT COUNT(DISTINCT p.id) AS total FROM properties p ${where}`, ...params,
+    );
+    const total = Number(totalRow?.total ?? 0);
+    const rows = await this.db.all<Row>(
+      `SELECT p.* FROM properties p ${where}
+       ORDER BY ${order} LIMIT ? OFFSET ?`,
+      ...params, pageSize, (page - 1) * pageSize,
+    );
+    const data: Row[] = [];
+    for (const row of rows) {
       const property = this.serializeProperty(row);
-      const cover = this.db
-        .prepare(
-          `SELECT id, original_path AS originalPath, storage_key AS storageKey,
-                  position, is_cover AS isCover
-           FROM property_images WHERE property_id = ?
-           ORDER BY is_cover DESC, position, id LIMIT 1`,
-        )
-        .get(row.id) as Row | undefined;
-      return { ...property, coverImage: cover ? this.serializeImage(cover) : null };
-    });
+      const cover = await this.db.get<Row>(
+        `SELECT id, original_path AS originalPath, storage_key AS storageKey,
+                position, is_cover AS isCover
+         FROM property_images WHERE property_id = ?
+         ORDER BY is_cover DESC, position, id LIMIT 1`,
+        row.id,
+      );
+      data.push({ ...property, coverImage: cover ? this.serializeImage(cover) : null });
+    }
     return { data, pagination: { page, pageSize, total, pageCount: Math.ceil(total / pageSize) } };
   }
 
-  getProperty(id: number, includeInactive = false) {
-    const row = this.db.prepare('SELECT * FROM properties WHERE id = ?').get(id) as Row | undefined;
+  async getProperty(id: number, includeInactive = false) {
+    const row = await this.db.get<Row>('SELECT * FROM properties WHERE id = ?', id);
     if (!row || (!includeInactive && !row.active_source)) throw new NotFoundException('Inmueble no encontrado.');
-    const categories = this.db
-      .prepare(
-        `SELECT c.id, c.name_original AS name, c.slug_original AS slug
-         FROM categories c JOIN property_categories pc ON pc.category_id = c.id
-         WHERE pc.property_id = ? ORDER BY c.id`,
-      )
-      .all(id);
-    const featureRows = this.db
-      .prepare(
-        `SELECT id, name_original AS originalName, value_original AS originalValue,
-                normalized_key AS key, value_number AS valueNumber,
-                value_boolean AS valueBoolean, value_unit AS unit
-         FROM property_features WHERE property_id = ? ORDER BY id`,
-      )
-      .all(id) as Row[];
-    const images = this.db
-      .prepare(
-        `SELECT id, original_path AS originalPath, storage_key AS storageKey,
-                position, is_cover AS isCover
-         FROM property_images WHERE property_id = ? ORDER BY position, id`,
-      )
-      .all(id) as Row[];
+    const categories = await this.db.all(
+      `SELECT c.id, c.name_original AS name, c.slug_original AS slug
+       FROM categories c JOIN property_categories pc ON pc.category_id = c.id
+       WHERE pc.property_id = ? ORDER BY c.id`,
+      id,
+    );
+    const featureRows = await this.db.all<Row>(
+      `SELECT id, name_original AS originalName, value_original AS originalValue,
+              normalized_key AS key, value_number AS valueNumber,
+              value_boolean AS valueBoolean, value_unit AS unit
+       FROM property_features WHERE property_id = ? ORDER BY id`,
+      id,
+    );
+    const images = await this.db.all<Row>(
+      `SELECT id, original_path AS originalPath, storage_key AS storageKey,
+              position, is_cover AS isCover
+       FROM property_images WHERE property_id = ? ORDER BY position, id`,
+      id,
+    );
     return {
       data: {
         ...this.serializeProperty(row),
@@ -152,52 +145,49 @@ export class ApiService {
     };
   }
 
-  getPropertyBySlug(slug: string) {
-    const row = this.db.prepare('SELECT id FROM properties WHERE slug_original = ?').get(slug) as { id: number } | undefined;
+  async getPropertyBySlug(slug: string) {
+    const row = await this.db.get<{ id: number }>('SELECT id FROM properties WHERE slug_original = ?', slug);
     if (!row) throw new NotFoundException('Inmueble no encontrado.');
     return this.getProperty(row.id);
   }
 
-  listHome() {
-    const rows = this.db
-      .prepare('SELECT * FROM home_sections WHERE is_published = 1 ORDER BY sort_order, id')
-      .all() as Row[];
-    return {
-      data: rows.map((row) => {
-        const criteria = this.parseJson(row.criteria_json as string, {});
-        const results = this.listProperties(this.homeCriteriaQuery(criteria), false, true);
-        return {
-          id: row.id,
-          title: row.title,
-          sortOrder: row.sort_order,
-          properties: results.data,
-        };
-      }),
-    };
+  async listHome() {
+    const rows = await this.db.all<Row>('SELECT * FROM home_sections WHERE is_published = 1 ORDER BY sort_order, id');
+    const data: Row[] = [];
+    for (const row of rows) {
+      const criteria = this.parseJson(row.criteria_json as string, {});
+      const results = await this.listProperties(this.homeCriteriaQuery(criteria), false, true);
+      data.push({
+        id: row.id,
+        title: row.title,
+        sortOrder: row.sort_order,
+        properties: results.data,
+      });
+    }
+    return { data };
   }
 
-  createProperty(input: Row) {
+  async createProperty(input: Row) {
     const property = this.normalizePropertyInput(input, true);
-    const insert = this.db.transaction(() => {
-      const result = this.db
-        .prepare(
-          `INSERT INTO properties
-           (source_reference, title_original, short_description_original, description_original,
-            slug_original, property_type, operation, locality, price_source, active_source,
-            built_area_m2, plot_area_m2)
-           VALUES (@sourceReference, @title, @shortDescription, @description, @slug,
-                   @propertyType, @operation, @locality, @price, @active, @builtAreaM2, @plotAreaM2)`,
-        )
-        .run(property);
-      const id = Number(result.lastInsertRowid);
-      this.replaceRelations(id, property.categories as number[], property.features as FeatureInput[]);
-      return id;
+    const id = await this.db.transaction(async (tx) => {
+      const result = await tx.run(
+        `INSERT INTO properties
+         (source_reference, title_original, short_description_original, description_original,
+          slug_original, property_type, operation, locality, price_source, active_source,
+          built_area_m2, plot_area_m2)
+         VALUES (@sourceReference, @title, @shortDescription, @description, @slug,
+                 @propertyType, @operation, @locality, @price, @active, @builtAreaM2, @plotAreaM2)`,
+        property,
+      );
+      const newId = Number(result.lastInsertRowid);
+      await this.replaceRelations(tx, newId, property.categories as number[], property.features as FeatureInput[]);
+      return newId;
     });
-    return this.getProperty(insert(), true);
+    return this.getProperty(id, true);
   }
 
-  updateProperty(id: number, input: Row) {
-    this.ensureProperty(id);
+  async updateProperty(id: number, input: Row) {
+    await this.ensureProperty(this.db, id);
     const allowed = new Set([
       'sourceReference', 'title', 'shortDescription', 'description', 'slug',
       'propertyType', 'operation', 'locality', 'price', 'active', 'builtAreaM2', 'plotAreaM2',
@@ -218,42 +208,43 @@ export class ApiService {
       if ('categories' in input && !Array.isArray(input.categories)) throw new BadRequestException('categories debe ser una lista.');
       if ('features' in input && !Array.isArray(input.features)) throw new BadRequestException('features debe ser una lista.');
     }
-    const transaction = this.db.transaction(() => {
+    await this.db.transaction(async (tx) => {
       if (fields.length) {
         const assignments = Object.keys(update).map((column) => `${column} = @${column}`).join(', ');
-        this.db.prepare(`UPDATE properties SET ${assignments} WHERE id = @id`).run({ ...update, id });
+        await tx.run(`UPDATE properties SET ${assignments} WHERE id = @id`, { ...update, id });
       }
       if (updateRelations) {
-        if ('categories' in input) this.replaceCategories(id, input.categories as number[]);
-        if ('features' in input) this.replaceFeatures(id, input.features as FeatureInput[]);
+        if ('categories' in input) await this.replaceCategories(tx, id, input.categories as number[]);
+        if ('features' in input) await this.replaceFeatures(tx, id, input.features as FeatureInput[]);
       }
     });
-    transaction();
     return this.getProperty(id, true);
   }
 
-  createFilter(input: Row) {
+  async createFilter(input: Row) {
     this.assertKeys(input, ['key', 'label', 'valueType', 'options', 'operators', 'isFilterable', 'isPublic', 'sortOrder'], 'El filtro');
     const filter = this.normalizeFilter(input, true);
     try {
-      this.db
-        .prepare(
-          `INSERT INTO property_filter_definitions
-           (key, label, value_type, options_json, operators_json, is_filterable, is_public, sort_order)
-           VALUES (@key, @label, @valueType, @optionsJson, @operatorsJson, @isFilterable, @isPublic, @sortOrder)`,
-        )
-        .run(filter);
+      await this.db.run(
+        `INSERT INTO property_filter_definitions
+         (key, label, value_type, options_json, operators_json, is_filterable, is_public, sort_order)
+         VALUES (@key, @label, @valueType, @optionsJson, @operatorsJson, @isFilterable, @isPublic, @sortOrder)`,
+        filter,
+      );
     } catch (error) {
-      if (String(error).includes('UNIQUE')) throw new ConflictException('Ya existe esa clave de filtro.');
+      const code = String((error as { code?: unknown })?.code ?? error);
+      if (code.includes('UNIQUE') || code.includes('Duplicate entry') || code === 'ER_DUP_ENTRY') {
+        throw new ConflictException('Ya existe esa clave de filtro.');
+      }
       throw error;
     }
-    return this.listFilters(true).find((candidate) => candidate.key === filter.key);
+    return (await this.listFilters(true)).find((candidate) => candidate.key === filter.key);
   }
 
-  updateFilter(key: string, input: Row) {
+  async updateFilter(key: string, input: Row) {
     const allowed = new Set(['key', 'label', 'valueType', 'options', 'operators', 'isFilterable', 'isPublic', 'sortOrder']);
     if (Object.keys(input).some((field) => !allowed.has(field))) throw new BadRequestException('El filtro contiene campos no permitidos.');
-    const current = this.db.prepare('SELECT * FROM property_filter_definitions WHERE key=?').get(key) as Row | undefined;
+    const current = await this.db.get<Row>('SELECT * FROM property_filter_definitions WHERE key=?', key);
     if (!current) throw new NotFoundException('Filtro no encontrado.');
     if (input.key !== undefined && input.key !== key) throw new BadRequestException('La clave del filtro es estable y no se puede cambiar.');
     const merged = this.normalizeFilter({
@@ -266,72 +257,80 @@ export class ApiService {
       isPublic: input.isPublic ?? Boolean(current.is_public),
       sortOrder: input.sortOrder ?? current.sort_order,
     }, true);
-    const valueCount = (this.db.prepare('SELECT COUNT(*) AS count FROM property_features WHERE normalized_key=?').get(key) as { count: number }).count;
+    const countRow = await this.db.get<{ count: number }>('SELECT COUNT(*) AS count FROM property_features WHERE normalized_key=?', key);
+    const valueCount = Number(countRow?.count ?? 0);
     if (valueCount > 0 && merged.valueType !== current.value_type) throw new BadRequestException('No se puede cambiar el tipo de un filtro que ya tiene valores asociados.');
     if (merged.valueType === 'select' && valueCount > 0) {
       const options = this.parseJson(merged.optionsJson, []) as string[];
-      const used = (this.db.prepare('SELECT DISTINCT value_original FROM property_features WHERE normalized_key=?').all(key) as { value_original: string }[]).map((row) => row.value_original);
+      const usedRows = await this.db.all<{ value_original: string }>('SELECT DISTINCT value_original FROM property_features WHERE normalized_key=?', key);
+      const used = usedRows.map((row) => row.value_original);
       if (used.some((value) => !options.includes(value))) throw new BadRequestException('No se pueden quitar opciones usadas por inmuebles hasta actualizar esos valores.');
     }
-    this.db.prepare(
+    await this.db.run(
       `UPDATE property_filter_definitions SET label=@label, value_type=@valueType,
        options_json=@optionsJson, operators_json=@operatorsJson, is_filterable=@isFilterable,
        is_public=@isPublic, sort_order=@sortOrder WHERE key=@key`,
-    ).run(merged);
-    return this.listFilters(true).find((candidate) => candidate.key === key);
+      merged,
+    );
+    return (await this.listFilters(true)).find((candidate) => candidate.key === key);
   }
 
-  createHomeSection(input: Row) {
+  async createHomeSection(input: Row) {
     this.assertKeys(input, ['title', 'criteria', 'sortOrder', 'isPublished'], 'La sección');
-    const section = this.normalizeHomeSection(input, true);
-    const result = this.db
-      .prepare('INSERT INTO home_sections(title, criteria_json, sort_order, is_published) VALUES (?, ?, ?, ?)')
-      .run(section.title, JSON.stringify(section.criteria), section.sortOrder, section.isPublished);
+    const section = await this.normalizeHomeSection(input, true);
+    const result = await this.db.run(
+      'INSERT INTO home_sections(title, criteria_json, sort_order, is_published) VALUES (?, ?, ?, ?)',
+      section.title, JSON.stringify(section.criteria), section.sortOrder, section.isPublished,
+    );
     return this.getHomeSection(Number(result.lastInsertRowid));
   }
 
-  updateHomeSection(id: number, input: Row) {
+  async updateHomeSection(id: number, input: Row) {
     this.assertKeys(input, ['title', 'criteria', 'sortOrder', 'isPublished'], 'La sección');
-    const current = this.db.prepare('SELECT * FROM home_sections WHERE id=?').get(id) as Row | undefined;
+    const current = await this.db.get<Row>('SELECT * FROM home_sections WHERE id=?', id);
     if (!current) throw new NotFoundException('Sección no encontrada.');
-    const section = this.normalizeHomeSection({
+    const section = await this.normalizeHomeSection({
       title: input.title ?? current.title,
       criteria: input.criteria ?? this.parseJson(current.criteria_json as string, {}),
       sortOrder: input.sortOrder ?? current.sort_order,
       isPublished: input.isPublished ?? Boolean(current.is_published),
     }, true);
-    this.db.prepare('UPDATE home_sections SET title=?, criteria_json=?, sort_order=?, is_published=? WHERE id=?')
-      .run(section.title, JSON.stringify(section.criteria), section.sortOrder, section.isPublished, id);
+    await this.db.run(
+      'UPDATE home_sections SET title=?, criteria_json=?, sort_order=?, is_published=? WHERE id=?',
+      section.title, JSON.stringify(section.criteria), section.sortOrder, section.isPublished, id,
+    );
     return this.getHomeSection(id);
   }
 
-  listHomeSections() {
-    return this.db.prepare('SELECT id, title, criteria_json AS criteriaJson, sort_order AS sortOrder, is_published AS isPublished FROM home_sections ORDER BY sort_order, id')
-      .all().map((row: Row) => ({ ...row, criteria: this.parseJson(row.criteriaJson as string, {}), isPublished: Boolean(row.isPublished) }));
+  async listHomeSections() {
+    const rows = await this.db.all<Row>('SELECT id, title, criteria_json AS criteriaJson, sort_order AS sortOrder, is_published AS isPublished FROM home_sections ORDER BY sort_order, id');
+    return rows.map((row: Row) => ({ ...row, criteria: this.parseJson(row.criteriaJson as string, {}), isPublished: Boolean(row.isPublished) }));
   }
 
   async addImage(propertyId: number, file: { buffer?: Buffer; originalname: string; mimetype: string }) {
-    this.ensureProperty(propertyId);
+    await this.ensureProperty(this.db, propertyId);
     if (!file.buffer || !this.validImage(file.buffer, file.mimetype)) throw new BadRequestException('Archivo de imagen no válido.');
     const extension = this.imageExtension(file.mimetype);
     const key = `uploads/${randomUUID()}.${extension}`;
-    const insertImage = () => {
-      const transaction = this.db.transaction(() => {
-        const max = this.db.prepare('SELECT COALESCE(MAX(position), 0) AS maxPosition FROM property_images WHERE property_id=?').get(propertyId) as { maxPosition: number };
-        this.db.prepare('UPDATE property_images SET is_cover=0 WHERE property_id=?').run(propertyId);
-        const result = this.db.prepare(
+    const insertImage = () =>
+      this.db.transaction(async (tx) => {
+        const max = await tx.get<{ maxPosition: number }>(
+          'SELECT COALESCE(MAX(position), 0) AS maxPosition FROM property_images WHERE property_id=?', propertyId,
+        );
+        const maxPosition = Number(max?.maxPosition ?? 0);
+        await tx.run('UPDATE property_images SET is_cover=0 WHERE property_id=?', propertyId);
+        const result = await tx.run(
           `INSERT INTO property_images(property_id, original_path, storage_key, position, is_cover)
-           VALUES (?, '', ?, ?, ?)`
-        ).run(propertyId, key, max.maxPosition + 1, max.maxPosition === 0 ? 1 : 0);
+           VALUES (?, '', ?, ?, ?)`,
+          propertyId, key, maxPosition + 1, maxPosition === 0 ? 1 : 0,
+        );
         return Number(result.lastInsertRowid);
       });
-      return transaction();
-    };
     if (this.mediaS3Enabled()) {
       await this.putS3Object(key, file.buffer, file.mimetype);
       try {
-        const id = insertImage();
-        return this.getProperty(propertyId).data.images.find((image: Row) => image.id === id);
+        const id = await insertImage();
+        return (await this.getProperty(propertyId)).data.images.find((image: Row) => image.id === id);
       } catch (error) {
         await this.deleteS3Object(key).catch(() => undefined);
         throw error;
@@ -346,8 +345,8 @@ export class ApiService {
     await writeFile(temporary, file.buffer, { flag: 'wx' });
     try {
       await rename(temporary, destination);
-      const id = insertImage();
-      return this.getProperty(propertyId).data.images.find((image: Row) => image.id === id);
+      const id = await insertImage();
+      return (await this.getProperty(propertyId)).data.images.find((image: Row) => image.id === id);
     } catch (error) {
       await rm(temporary, { force: true });
       await rm(destination, { force: true });
@@ -355,32 +354,30 @@ export class ApiService {
     }
   }
 
-  updateImage(propertyId: number, imageId: number, input: Row) {
+  async updateImage(propertyId: number, imageId: number, input: Row) {
     if (Object.keys(input).some((key) => !['position', 'isCover'].includes(key))) throw new BadRequestException('La imagen contiene campos no permitidos.');
-    const image = this.db.prepare('SELECT id FROM property_images WHERE id=? AND property_id=?').get(imageId, propertyId);
+    const image = await this.db.get('SELECT id FROM property_images WHERE id=? AND property_id=?', imageId, propertyId);
     if (!image) throw new NotFoundException('Imagen no encontrada para ese inmueble.');
     const position = input.position === undefined ? undefined : this.positiveInteger(input.position, 1, 'position');
     if (input.isCover !== undefined && typeof input.isCover !== 'boolean') throw new BadRequestException('isCover debe ser booleano.');
-    const transaction = this.db.transaction(() => {
-      if (input.isCover === true) this.db.prepare('UPDATE property_images SET is_cover=0 WHERE property_id=?').run(propertyId);
+    await this.db.transaction(async (tx) => {
+      if (input.isCover === true) await tx.run('UPDATE property_images SET is_cover=0 WHERE property_id=?', propertyId);
       const fields: string[] = [];
       const params: unknown[] = [];
       if (position !== undefined) { fields.push('position=?'); params.push(position); }
       if (input.isCover !== undefined) { fields.push('is_cover=?'); params.push(input.isCover ? 1 : 0); }
-      if (fields.length) this.db.prepare(`UPDATE property_images SET ${fields.join(', ')} WHERE id=?`).run(...params, imageId);
+      if (fields.length) await tx.run(`UPDATE property_images SET ${fields.join(', ')} WHERE id=?`, ...params, imageId);
     });
-    transaction();
-    return this.getProperty(propertyId).data.images.find((item: Row) => item.id === imageId);
+    return (await this.getProperty(propertyId)).data.images.find((item: Row) => item.id === imageId);
   }
 
   async deleteImage(propertyId: number, imageId: number) {
-    const image = this.db.prepare('SELECT storage_key FROM property_images WHERE id=? AND property_id=?').get(imageId, propertyId) as { storage_key: string | null } | undefined;
+    const image = await this.db.get<{ storage_key: string | null }>('SELECT storage_key FROM property_images WHERE id=? AND property_id=?', imageId, propertyId);
     if (!image) throw new NotFoundException('Imagen no encontrada para ese inmueble.');
-    const transaction = this.db.transaction(() => {
-      this.db.prepare("DELETE FROM migration_source_map WHERE target_table='property_images' AND target_id=?").run(imageId);
-      this.db.prepare('DELETE FROM property_images WHERE id=? AND property_id=?').run(imageId, propertyId);
+    await this.db.transaction(async (tx) => {
+      await tx.run("DELETE FROM migration_source_map WHERE target_table='property_images' AND target_id=?", imageId);
+      await tx.run('DELETE FROM property_images WHERE id=? AND property_id=?', imageId, propertyId);
     });
-    transaction();
     if (image.storage_key) {
       if (this.mediaS3Enabled()) {
         await this.deleteS3Object(image.storage_key);
@@ -392,8 +389,8 @@ export class ApiService {
     return { deleted: true, imageId };
   }
 
-  findImage(imageId: number) {
-    const image = this.db.prepare('SELECT * FROM property_images WHERE id=?').get(imageId) as Row | undefined;
+  async findImage(imageId: number) {
+    const image = await this.db.get<Row>('SELECT * FROM property_images WHERE id=?', imageId);
     if (!image) throw new NotFoundException('Imagen no encontrada.');
     return image;
   }
@@ -480,7 +477,7 @@ export class ApiService {
     };
   }
 
-  private buildWhere(query: Record<string, unknown>, admin: boolean, includeDisabledFilters = false) {
+  private async buildWhere(query: Record<string, unknown>, admin: boolean, includeDisabledFilters = false) {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (!admin) clauses.push('p.active_source = 1');
@@ -507,7 +504,7 @@ export class ApiService {
     if (query.active !== undefined && admin) {
       clauses.push('p.active_source = ?'); params.push(this.booleanNumber(query.active));
     }
-    const definitions = new Map(this.listFilters(true).map((item) => [String(item.key), item]));
+    const definitions = new Map((await this.listFilters(true)).map((item) => [String(item.key), item]));
     for (const [queryKey, raw] of Object.entries(query)) {
       const match = /^filters\[([a-zA-Z0-9_-]+)\](?:\[(eq|gte|lte|contains)\])?$/.exec(queryKey);
       if (!match) continue;
@@ -609,20 +606,20 @@ export class ApiService {
     };
   }
 
-  private normalizeHomeSection(input: Row, creating: boolean) {
+  private async normalizeHomeSection(input: Row, creating: boolean) {
     const title = String(input.title ?? '').trim();
     if (!title) throw new BadRequestException('title es obligatorio.');
     const criteria = input.criteria ?? {};
     if (!criteria || typeof criteria !== 'object' || Array.isArray(criteria)) throw new BadRequestException('criteria debe ser un objeto.');
-    this.validateCriteria(criteria as Row);
+    await this.validateCriteria(criteria as Row);
     const published = input.isPublished ?? false;
     if (typeof published !== 'boolean') throw new BadRequestException('isPublished debe ser booleano.');
     return { title, criteria, sortOrder: this.positiveInteger(input.sortOrder ?? 0, 0, 'sortOrder'), isPublished: published ? 1 : 0 };
   }
 
-  private validateCriteria(criteria: Row) {
+  private async validateCriteria(criteria: Row) {
     const allowed = new Set(['propertyType', 'operation', 'locality', 'minPrice', 'maxPrice', 'minBuiltAreaM2', 'maxBuiltAreaM2', 'minPlotAreaM2', 'maxPlotAreaM2']);
-    const definitions = new Map(this.listFilters(true).map((item) => [String(item.key), item]));
+    const definitions = new Map((await this.listFilters(true)).map((item) => [String(item.key), item]));
     for (const [key, value] of Object.entries(criteria)) {
       if (allowed.has(key)) {
         if (['propertyType', 'operation', 'locality'].includes(key) && typeof value !== 'string') {
@@ -654,41 +651,42 @@ export class ApiService {
     return query;
   }
 
-  private getHomeSection(id: number) {
-    const row = this.db.prepare('SELECT id, title, criteria_json AS criteriaJson, sort_order AS sortOrder, is_published AS isPublished FROM home_sections WHERE id=?').get(id) as Row | undefined;
+  private async getHomeSection(id: number) {
+    const row = await this.db.get<Row>('SELECT id, title, criteria_json AS criteriaJson, sort_order AS sortOrder, is_published AS isPublished FROM home_sections WHERE id=?', id);
     if (!row) throw new NotFoundException('Sección no encontrada.');
     return { ...row, criteria: this.parseJson(row.criteriaJson as string, {}), isPublished: Boolean(row.isPublished) };
   }
 
-  private replaceRelations(id: number, categories: number[], features: FeatureInput[]) {
-    this.replaceCategories(id, categories);
-    this.replaceFeatures(id, features);
+  private async replaceRelations(db: DbAdapter, id: number, categories: number[], features: FeatureInput[]) {
+    await this.replaceCategories(db, id, categories);
+    await this.replaceFeatures(db, id, features);
   }
 
-  private replaceCategories(id: number, categories: number[]) {
+  private async replaceCategories(db: DbAdapter, id: number, categories: number[]) {
     for (const categoryId of categories) {
-      if (!this.db.prepare('SELECT 1 FROM categories WHERE id=?').get(categoryId)) throw new BadRequestException(`Categoría ${categoryId} no existe.`);
+      const found = await db.get('SELECT 1 FROM categories WHERE id=?', categoryId);
+      if (!found) throw new BadRequestException(`Categoría ${categoryId} no existe.`);
     }
-    this.db.prepare('DELETE FROM property_categories WHERE property_id=?').run(id);
-    const insertCategory = this.db.prepare('INSERT INTO property_categories(property_id, category_id) VALUES (?, ?)');
-    for (const categoryId of new Set(categories)) insertCategory.run(id, categoryId);
+    await db.run('DELETE FROM property_categories WHERE property_id=?', id);
+    for (const categoryId of new Set(categories)) {
+      await db.run('INSERT INTO property_categories(property_id, category_id) VALUES (?, ?)', id, categoryId);
+    }
   }
 
-  private replaceFeatures(id: number, features: FeatureInput[]) {
-    this.db.prepare(
+  private async replaceFeatures(db: DbAdapter, id: number, features: FeatureInput[]) {
+    await db.run(
       `DELETE FROM migration_source_map
        WHERE target_table='property_features'
          AND target_id IN (SELECT id FROM property_features WHERE property_id=?)`,
-    ).run(id);
-    this.db.prepare('DELETE FROM property_features WHERE property_id=?').run(id);
-    const insertFeature = this.db.prepare(
-      `INSERT INTO property_features(property_id, name_original, value_original, normalized_key, value_number, value_unit, value_boolean)
-       VALUES (@propertyId, @nameOriginal, @valueOriginal, @normalizedKey, @valueNumber, @valueUnit, @valueBoolean)`,
+      id,
     );
+    await db.run('DELETE FROM property_features WHERE property_id=?', id);
     for (const feature of features) {
       if (typeof feature.nameOriginal !== 'string' || typeof feature.valueOriginal !== 'string') throw new BadRequestException('Cada característica requiere nameOriginal y valueOriginal.');
       const key = feature.normalizedKey ?? null;
-      const definition = key ? this.db.prepare('SELECT value_type, options_json FROM property_filter_definitions WHERE key=?').get(key) as { value_type: string; options_json: string | null } | undefined : undefined;
+      const definition = key
+        ? await db.get<{ value_type: string; options_json: string | null }>('SELECT value_type, options_json FROM property_filter_definitions WHERE key=?', key)
+        : undefined;
       if (key && !definition) throw new BadRequestException(`No existe la definición del filtro ${key}.`);
       let booleanValue: number | null = null;
       if (definition?.value_type === 'boolean') {
@@ -702,20 +700,25 @@ export class ApiService {
         const options = this.parseJson(definition.options_json, []) as string[];
         if (!options.includes(feature.valueOriginal)) throw new BadRequestException(`valueOriginal debe coincidir con una opción de ${key}.`);
       }
-      insertFeature.run({
-        propertyId: id,
-        nameOriginal: feature.nameOriginal,
-        valueOriginal: feature.valueOriginal,
-        normalizedKey: key,
-        valueNumber: feature.valueNumber ?? null,
-        valueUnit: feature.valueUnit ?? null,
-        valueBoolean: booleanValue,
-      });
+      await db.run(
+        `INSERT INTO property_features(property_id, name_original, value_original, normalized_key, value_number, value_unit, value_boolean)
+         VALUES (@propertyId, @nameOriginal, @valueOriginal, @normalizedKey, @valueNumber, @valueUnit, @valueBoolean)`,
+        {
+          propertyId: id,
+          nameOriginal: feature.nameOriginal,
+          valueOriginal: feature.valueOriginal,
+          normalizedKey: key,
+          valueNumber: feature.valueNumber ?? null,
+          valueUnit: feature.valueUnit ?? null,
+          valueBoolean: booleanValue,
+        },
+      );
     }
   }
 
-  private ensureProperty(id: number) {
-    if (!this.db.prepare('SELECT 1 FROM properties WHERE id=?').get(id)) throw new NotFoundException('Inmueble no encontrado.');
+  private async ensureProperty(db: DbAdapter, id: number) {
+    const found = await db.get('SELECT 1 FROM properties WHERE id=?', id);
+    if (!found) throw new NotFoundException('Inmueble no encontrado.');
   }
 
   private positiveInteger(value: unknown, minimum: number, key: string) {
