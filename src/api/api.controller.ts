@@ -22,7 +22,7 @@ import { createReadStream } from 'node:fs';
 import { access } from 'node:fs/promises';
 import path from 'node:path';
 import { ApiService } from './api.service';
-import { CreateHomeSectionDto, CreatePropertyDto, FilterDefinitionDto, UpdateFilterDto, UpdateHomeSectionDto, UpdateImageDto, UpdatePropertyDto } from './api.dto';
+import { CreateHomeSectionDto, CreatePropertyDto, FilterDefinitionDto, UpdateAgencyDto, UpdateFilterDto, UpdateHomeSectionDto, UpdateImageDto, UpdatePropertyDto } from './api.dto';
 
 @Controller()
 @ApiTags('Ideal Casa')
@@ -40,6 +40,10 @@ export class ApiController {
   @Get('home')
   @ApiOperation({ summary: 'Obtener secciones publicadas del inicio con sus inmuebles' })
   home() { return this.api.listHome(); }
+
+  @Get('agency')
+  @ApiOperation({ summary: 'Obtener los datos públicos de la inmobiliaria' })
+  async agency() { return { data: await this.api.getAgency() }; }
 
   @Get('properties/by-slug/:slug')
   @ApiOperation({ summary: 'Buscar inmueble por su slug original' })
@@ -142,6 +146,14 @@ export class ApiController {
   @Patch('admin/home-sections/:id')
   @ApiOperation({ summary: 'Modificar título, criterios, orden o publicación de una sección' })
   updateHomeSection(@Param('id', ParseIntPipe) id: number, @Body() body: UpdateHomeSectionDto) { return this.api.updateHomeSection(id, body); }
+
+  @Get('admin/agency')
+  @ApiOperation({ summary: 'Consultar los datos de la inmobiliaria para administración' })
+  async adminAgency() { return { data: await this.api.getAgency() }; }
+
+  @Patch('admin/agency')
+  @ApiOperation({ summary: 'Modificar los datos de la inmobiliaria' })
+  async updateAgency(@Body() body: UpdateAgencyDto) { return { data: await this.api.updateAgency(body as Record<string, unknown>) }; }
 
   @Post('admin/properties/:propertyId/images')
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 12 * 1024 * 1024 } }))

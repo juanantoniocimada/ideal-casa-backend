@@ -1,8 +1,8 @@
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  IsArray, IsBoolean, IsInt, IsNumber, IsObject, IsOptional, IsString,
-  Min, ValidateNested,
+  IsArray, IsBoolean, IsEmail, IsInt, IsNumber, IsObject, IsOptional, IsString,
+  MaxLength, Min, ValidateNested,
 } from 'class-validator';
 
 export class PropertyFeatureDto {
@@ -95,4 +95,24 @@ export class UpdateImageDto {
   [key: string]: unknown;
   @IsOptional() @IsInt() @Min(1) position?: number;
   @IsOptional() @IsBoolean() isCover?: boolean;
+}
+
+export class UpdateAgencyDto {
+  [key: string]: unknown;
+  @ApiPropertyOptional({ example: 'Ideal Casa', maxLength: 120 })
+  @IsOptional() @IsString() @MaxLength(120) name?: string;
+  @ApiPropertyOptional({ example: 'Calle Ejemplo, 1', maxLength: 160 })
+  @IsOptional() @IsString() @MaxLength(160) streetAddress?: string;
+  @ApiPropertyOptional({ example: '29400', maxLength: 10 })
+  @IsOptional() @IsString() @MaxLength(10) postalCode?: string;
+  @ApiPropertyOptional({ example: 'Ronda', maxLength: 80 })
+  @IsOptional() @IsString() @MaxLength(80) locality?: string;
+  @ApiPropertyOptional({ example: 'Málaga', maxLength: 80 })
+  @IsOptional() @IsString() @MaxLength(80) province?: string;
+  @ApiPropertyOptional({ example: '952 000 000', maxLength: 30 })
+  @IsOptional() @IsString() @MaxLength(30) phone?: string;
+  @ApiPropertyOptional({ example: 'hola@ideal-casa.es', maxLength: 160 })
+  @IsOptional() @IsString() @IsEmail() @MaxLength(160) email?: string;
+  @ApiPropertyOptional({ example: 'Lunes a viernes, 10:00–13:30 y 17:00–20:00', maxLength: 160 })
+  @IsOptional() @IsString() @MaxLength(160) openingHours?: string;
 }

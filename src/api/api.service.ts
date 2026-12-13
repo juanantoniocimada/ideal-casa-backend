@@ -302,6 +302,60 @@ export class ApiService {
     return this.getHomeSection(id);
   }
 
+  async getAgency() {
+    const row = await this.db.get<Row>(
+      'SELECT id, name, street_address AS streetAddress, postal_code AS postalCode, locality, province, phone, email, opening_hours AS openingHours, updated_at AS updatedAt FROM agency_profile WHERE id = 1',
+    );
+    if (!row) throw new NotFoundException('Datos de la inmobiliaria no disponibles.');
+    return row;
+  }
+
+  async updateAgency(input: Row) {
+    this.assertKeys(input, ['name', 'streetAddress', 'postalCode', 'locality', 'province', 'phone', 'email', 'openingHours'], 'Los datos de la inmobiliaria');
+    const current = await this.db.get<Row>('SELECT * FROM agency_profile WHERE id = 1');
+    if (!current) throw new NotFoundException('Datos de la inmobiliaria no disponibles.');
+    const agency = this.normalizeAgency({
+      name: input.name ?? current.name,
+      streetAddress: input.streetAddress ?? current.street_address,
+      postalCode: input.postalCode ?? current.postal_code,
+      locality: input.locality ?? current.locality,
+      province: input.province ?? current.province,
+      phone: input.phone ?? current.phone,
+      email: input.email ?? current.email,
+      openingHours: input.openingHours ?? current.opening_hours,
+    });
+    await this.db.run(
+      'UPDATE agency_profile SET name = ?, street_address = ?, postal_code = ?, locality = ?, province = ?, phone = ?, email = ?, opening_hours = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1',
+      agency.name, agency.streetAddress, agency.postalCode, agency.locality,
+      agency.province, agency.phone, agency.email, agency.openingHours,
+    );
+    return this.getAgency();
+  }
+
+  private normalizeAgency(input: Row) {
+    const limits: Array<[string, string, number]> = [
+      ['name', 'name', 120],
+      ['streetAddress', 'streetAddress', 160],
+      ['postalCode', 'postalCode', 10],
+      ['locality', 'locality', 80],
+      ['province', 'province', 80],
+      ['phone', 'phone', 30],
+      ['email', 'email', 160],
+      ['openingHours', 'openingHours', 160],
+    ];
+    const agency: Record<string, string> = {};
+    for (const [key, label, maxLength] of limits) {
+      const value = String(input[key] ?? '').trim();
+      if (!value) throw new BadRequestException(`${label} es obligatorio.`);
+      if (value.length > maxLength) throw new BadRequestException(`${label} supera los ${maxLength} caracteres.`);
+      agency[key] = value;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(agency.email)) {
+      throw new BadRequestException('email debe ser una dirección de correo válida.');
+    }
+    return agency;
+  }
+
   async listHomeSections() {
     const rows = await this.db.all<Row>('SELECT id, title, criteria_json AS criteriaJson, sort_order AS sortOrder, is_published AS isPublished FROM home_sections ORDER BY sort_order, id');
     return rows.map((row: Row) => ({ ...row, criteria: this.parseJson(row.criteriaJson as string, {}), isPublished: Boolean(row.isPublished) }));
