@@ -126,7 +126,7 @@ services:
     labels:
       - "traefik.http.routers.ideal-casa-admin-web.rule=Host(`compose-synthesize-back-end-application--1001bc-72-62-45-181.traefik.me`) && PathPrefix(`/api/v1/admin`)"
       - "traefik.http.routers.ideal-casa-admin-web.entrypoints=web"
-      - "traefik.http.routers.ideal-casa-admin-web.middlewares=ideal-casa-admin-auth"
+      - "traefik.http.routers.ideal-casa-admin-web.middlewares=ideal-casa-admin-auth@file"
       - "traefik.http.routers.ideal-casa-admin-web.priority=100"
       - "traefik.http.services.ideal-casa-admin-web.loadbalancer.server.port=3000"
     networks:
