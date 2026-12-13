@@ -1,0 +1,16 @@
+# Garage (servidor S3) — configuración single-node (intent 006, rectificación
+# de construcción: las imágenes oficiales de MinIO ya no son pullables
+# anónimamente; Garage mantiene el mismo contrato S3 para el backend).
+# Sin secretos en este fichero: el RPC secret y las credenciales S3 por
+# defecto llegan por variables de entorno de Dokploy (GARAGE_RPC_SECRET,
+# GARAGE_DEFAULT_ACCESS_KEY, GARAGE_DEFAULT_SECRET_KEY, GARAGE_DEFAULT_BUCKET)
+# y el arranque usa `garage server --single-node --default-bucket`.
+replication_factor = 1
+metadata_dir = "/data/meta"
+data_dir = "/data/data"
+db_engine = "sqlite"
+rpc_bind_addr = "[::]:3901"
+
+[s3_api]
+s3_region = "garage"
+api_bind_addr = "[::]:3900"

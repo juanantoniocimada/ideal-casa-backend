@@ -1,16 +1,22 @@
-# Ideal Casa DEV — stack de datos + backend para Dokploy (intent 006, DEC-006).
+# Ideal Casa DEV — stack de datos + backend para Dokploy (intent 006).
 #
 # Orden obligatorio: este stack se despliega PRIMERO y se espera pipeline
 # correcto + backend healthy antes de desplegar los frontales.
 #
 # Servicios:
-#   minio         S3 interno (http://minio:9000), sin puertos ni rutas publicas
-#   minio-init    crea el bucket privado ideal-casa-media y termina
-#   photos-init   carga inicial (TEMPORAL): espeja las fotos del staging del
+#   garage        Servidor S3 interno (http://garage:3900), sin puertos ni
+#                 rutas publicas; bucket privado creado al arrancar
+#                 (--single-node --default-bucket). Rectificación de
+#                 construcción: las imágenes de MinIO ya no son pullables
+#                 anónimamente (Docker Hub/Quay/dl.min.io, dic-2026), así que
+#                 el servidor S3 es Garage (dxflrs/garage, fijado por digest)
+#                 con el mismo contrato S3 que usa el backend.
+#   s3-init       Crea/verifica el bucket ideal-casa-media y termina
+#   photos-init   Carga inicial (TEMPORAL): espeja las fotos del staging del
 #                 host (${PHOTOS_DIR}) al bucket una vez; se retira del compose
 #                 tras verificar E4 y borrar el staging del host
 #   backend       NestJS; lee/escribe la BD en el servicio MySQL dedicado de
-#                 Dokploy (variables DB_* del env de Dokploy) y las fotos (MinIO)
+#                 Dokploy (variables DB_* del env de Dokploy) y las fotos (S3)
 #
 # La BD ya no vive en este compose: es el servicio MySQL de Dokploy del mismo
 # proyecto (patrón fuerteguagua «bd», mysql:8), alcanzado por la red interna
@@ -18,65 +24,69 @@
 # Secretos NO van en Git: las variables llegan del env de Dokploy.
 # El dominio temporal del backend lo asigna Dokploy (red dokploy-network);
 # las rutas /api/v1/admin/* se protegen con basic auth en Traefik (DEC-003,
-# HU-010): esas etiquetas se ajustan contra la API de Dokploy al desplegar.
+# HU-010) mediante el middleware ideal-casa-admin-auth y un dominio con
+# path /api/v1/admin en Dokploy.
 
 name: ideal-casa-dev
 
 services:
-  minio:
-    image: minio/minio:latest
-    command: server /data --console-address ":9001"
+  garage:
+    image: dxflrs/garage:v2.6.0@sha256:4b5a318fc9fe2fbec5d3af590eeafe05d83492e6411266fa0b9e215c20264013
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?define MINIO_ROOT_USER en el env de Dokploy}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?define MINIO_ROOT_PASSWORD en el env de Dokploy}
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?define GARAGE_RPC_SECRET en el env de Dokploy}
+      GARAGE_DEFAULT_ACCESS_KEY: ${MEDIA_S3_ACCESS_KEY_ID:?define MEDIA_S3_ACCESS_KEY_ID en el env de Dokploy}
+      GARAGE_DEFAULT_SECRET_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:?define MEDIA_S3_SECRET_ACCESS_KEY en el env de Dokploy}
+      GARAGE_DEFAULT_BUCKET: ${MEDIA_S3_BUCKET:-ideal-casa-media}
     volumes:
-      - minio-data:/data
+      - garage-data:/data
+      - ./garage.toml:/etc/garage.toml:ro
     # Sin ports ni etiquetas Traefik a proposito: solo red interna.
     networks:
       - ideal-casa-dev
     restart: unless-stopped
 
-  minio-init:
-    image: minio/mc:latest
+  s3-init:
+    build:
+      context: ./s3-init
+      dockerfile: Dockerfile
+    image: ideal-casa-s3-init:dev
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?define MINIO_ROOT_USER en el env de Dokploy}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?define MINIO_ROOT_PASSWORD en el env de Dokploy}
+      S3_INIT_MODE: create
+      MEDIA_S3_ENDPOINT: http://garage:3900
+      MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-ideal-casa-media}
+      MEDIA_S3_REGION: garage
+      MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:?define MEDIA_S3_ACCESS_KEY_ID en el env de Dokploy}
+      MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:?define MEDIA_S3_SECRET_ACCESS_KEY en el env de Dokploy}
+      MEDIA_S3_FORCE_PATH_STYLE: "true"
     depends_on:
-      - minio
-    entrypoint: >
-      sh -c '
-      until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do
-        echo "MinIO aun no responde; reintentando..."; sleep 2;
-      done;
-      mc mb --ignore-existing local/ideal-casa-media;
-      mc anonymous set none local/ideal-casa-media;
-      mc ls local/ideal-casa-media;
-      '
+      - garage
     restart: "no"
     networks:
       - ideal-casa-dev
 
   # Carga inicial de fotos (temporal, HU-007): espeja el staging del host al
-  # bucket conservando las claves img/p/... y termina. Sin --remove: en
-  # redespliegues no borra objetos del bucket.
+  # bucket conservando las claves img/p/... y termina. Sin borrado previo en
+  # redespliegues: solo sobrescribe las mismas claves.
   photos-init:
-    image: minio/mc:latest
+    build:
+      context: ./s3-init
+      dockerfile: Dockerfile
+    image: ideal-casa-s3-init:dev
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?define MINIO_ROOT_USER en el env de Dokploy}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?define MINIO_ROOT_PASSWORD en el env de Dokploy}
+      S3_INIT_MODE: mirror
+      PHOTOS_ROOT: /photos/img
+      MEDIA_S3_ENDPOINT: http://garage:3900
+      MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-ideal-casa-media}
+      MEDIA_S3_REGION: garage
+      MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:?define MEDIA_S3_ACCESS_KEY_ID en el env de Dokploy}
+      MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:?define MEDIA_S3_SECRET_ACCESS_KEY en el env de Dokploy}
+      MEDIA_S3_FORCE_PATH_STYLE: "true"
     volumes:
       - ${PHOTOS_DIR:-/opt/ideal-casa/photos}:/photos:ro
     depends_on:
-      - minio-init
-    entrypoint: >
-      sh -c '
-      until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do
-        echo "MinIO aun no responde; reintentando..."; sleep 2;
-      done;
-      mc mirror --overwrite /photos/img local/ideal-casa-media/img;
-      echo "objetos en bucket:";
-      mc ls --recursive local/ideal-casa-media | wc -l;
-      '
+      s3-init:
+        condition: service_completed_successfully
     restart: "no"
     networks:
       - ideal-casa-dev
@@ -96,14 +106,14 @@ services:
       DB_USER: ${DB_USER:?define DB_USER en el env de Dokploy}
       DB_PASSWORD: ${DB_PASSWORD:?define DB_PASSWORD en el env de Dokploy}
       DB_NAME: ${DB_NAME:-ideal_casa}
-      MEDIA_S3_ENDPOINT: ${MEDIA_S3_ENDPOINT:-http://minio:9000}
+      MEDIA_S3_ENDPOINT: ${MEDIA_S3_ENDPOINT:-http://garage:3900}
       MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-ideal-casa-media}
-      MEDIA_S3_REGION: ${MEDIA_S3_REGION:-us-east-1}
+      MEDIA_S3_REGION: ${MEDIA_S3_REGION:-garage}
       MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:?define MEDIA_S3_ACCESS_KEY_ID en el env de Dokploy}
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:?define MEDIA_S3_SECRET_ACCESS_KEY en el env de Dokploy}
       MEDIA_S3_FORCE_PATH_STYLE: ${MEDIA_S3_FORCE_PATH_STYLE:-true}
     depends_on:
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
       photos-init:
         condition: service_completed_successfully
@@ -122,4 +132,4 @@ networks:
     name: ${DOKPLOY_NETWORK:-dokploy-network}
 
 volumes:
-  minio-data:
+  garage-data:
