@@ -13,8 +13,11 @@ async function bootstrap() {
     .setVersion('1.0.0')
     .addServer('/', 'Mismo servidor')
     .build();
-  const swaggerDocument = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('docs', app, swaggerDocument, { jsonDocumentUrl: 'docs-json' });
+  // En producción (p. ej. el DEV desplegado) /docs y /docs-json quedan cerrados (E7).
+  if (process.env.NODE_ENV !== 'production') {
+    const swaggerDocument = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('docs', app, swaggerDocument, { jsonDocumentUrl: 'docs-json' });
+  }
   const origin = process.env.FRONTEND_ORIGIN;
   if (origin) app.enableCors({ origin: origin.split(',').map((item) => item.trim()), methods: ['GET', 'POST', 'PATCH', 'DELETE'], credentials: false });
   const port = Number(process.env.PORT ?? 3000);

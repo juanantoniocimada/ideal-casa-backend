@@ -53,7 +53,7 @@ export class ApiService {
 
   async listFilters(includeHidden = false) {
     const rows = await this.db.all<Row>(
-      `SELECT key, label, value_type AS valueType, options_json AS optionsJson,
+      `SELECT \`key\`, label, value_type AS valueType, options_json AS optionsJson,
               operators_json AS operatorsJson, is_filterable AS isFilterable,
               is_public AS isPublic, sort_order AS sortOrder
        FROM property_filter_definitions
@@ -117,7 +117,7 @@ export class ApiService {
     );
     const featureRows = await this.db.all<Row>(
       `SELECT id, name_original AS originalName, value_original AS originalValue,
-              normalized_key AS key, value_number AS valueNumber,
+              normalized_key AS \`key\`, value_number AS valueNumber,
               value_boolean AS valueBoolean, value_unit AS unit
        FROM property_features WHERE property_id = ? ORDER BY id`,
       id,
@@ -227,7 +227,7 @@ export class ApiService {
     try {
       await this.db.run(
         `INSERT INTO property_filter_definitions
-         (key, label, value_type, options_json, operators_json, is_filterable, is_public, sort_order)
+         (\`key\`, label, value_type, options_json, operators_json, is_filterable, is_public, sort_order)
          VALUES (@key, @label, @valueType, @optionsJson, @operatorsJson, @isFilterable, @isPublic, @sortOrder)`,
         filter,
       );
@@ -244,7 +244,7 @@ export class ApiService {
   async updateFilter(key: string, input: Row) {
     const allowed = new Set(['key', 'label', 'valueType', 'options', 'operators', 'isFilterable', 'isPublic', 'sortOrder']);
     if (Object.keys(input).some((field) => !allowed.has(field))) throw new BadRequestException('El filtro contiene campos no permitidos.');
-    const current = await this.db.get<Row>('SELECT * FROM property_filter_definitions WHERE key=?', key);
+    const current = await this.db.get<Row>('SELECT * FROM property_filter_definitions WHERE `key`=?', key);
     if (!current) throw new NotFoundException('Filtro no encontrado.');
     if (input.key !== undefined && input.key !== key) throw new BadRequestException('La clave del filtro es estable y no se puede cambiar.');
     const merged = this.normalizeFilter({
@@ -269,7 +269,7 @@ export class ApiService {
     await this.db.run(
       `UPDATE property_filter_definitions SET label=@label, value_type=@valueType,
        options_json=@optionsJson, operators_json=@operatorsJson, is_filterable=@isFilterable,
-       is_public=@isPublic, sort_order=@sortOrder WHERE key=@key`,
+       is_public=@isPublic, sort_order=@sortOrder WHERE \`key\`=@key`,
       merged,
     );
     return (await this.listFilters(true)).find((candidate) => candidate.key === key);
@@ -685,7 +685,7 @@ export class ApiService {
       if (typeof feature.nameOriginal !== 'string' || typeof feature.valueOriginal !== 'string') throw new BadRequestException('Cada característica requiere nameOriginal y valueOriginal.');
       const key = feature.normalizedKey ?? null;
       const definition = key
-        ? await db.get<{ value_type: string; options_json: string | null }>('SELECT value_type, options_json FROM property_filter_definitions WHERE key=?', key)
+        ? await db.get<{ value_type: string; options_json: string | null }>('SELECT value_type, options_json FROM property_filter_definitions WHERE `key`=?', key)
         : undefined;
       if (key && !definition) throw new BadRequestException(`No existe la definición del filtro ${key}.`);
       let booleanValue: number | null = null;
