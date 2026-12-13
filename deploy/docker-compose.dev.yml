@@ -12,9 +12,9 @@
 #                 el servidor S3 es Garage (dxflrs/garage, fijado por digest)
 #                 con el mismo contrato S3 que usa el backend.
 #   s3-init       Crea/verifica el bucket ideal-casa-media y termina
-#   photos-init   Carga inicial (TEMPORAL): espeja las fotos del staging del
-#                 host (${PHOTOS_DIR}) al bucket una vez; se retira del compose
-#                 tras verificar E4 y borrar el staging del host
+# (La carga inicial de fotos se hizo una sola vez con un init de espejo ya
+# retirado del compose tras verificar E4: el bucket vive en el volumen
+# garage-data y no depende de ningun staging del host.)
 #   backend       NestJS; lee/escribe la BD en el servicio MySQL dedicado de
 #                 Dokploy (variables DB_* del env de Dokploy) y las fotos (S3)
 #
@@ -65,32 +65,6 @@ services:
     networks:
       - ideal-casa-dev
 
-  # Carga inicial de fotos (temporal, HU-007): espeja el staging del host al
-  # bucket conservando las claves img/p/... y termina. Sin borrado previo en
-  # redespliegues: solo sobrescribe las mismas claves.
-  photos-init:
-    build:
-      context: ./s3-init
-      dockerfile: Dockerfile
-    image: ideal-casa-s3-init:dev
-    environment:
-      S3_INIT_MODE: mirror
-      PHOTOS_ROOT: /photos/img
-      MEDIA_S3_ENDPOINT: http://garage:3900
-      MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-ideal-casa-media}
-      MEDIA_S3_REGION: garage
-      MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:?define MEDIA_S3_ACCESS_KEY_ID en el env de Dokploy}
-      MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:?define MEDIA_S3_SECRET_ACCESS_KEY en el env de Dokploy}
-      MEDIA_S3_FORCE_PATH_STYLE: "true"
-    volumes:
-      - ${PHOTOS_DIR:-/opt/ideal-casa/photos}:/photos:ro
-    depends_on:
-      s3-init:
-        condition: service_completed_successfully
-    restart: "no"
-    networks:
-      - ideal-casa-dev
-
   backend:
     build:
       context: ..
@@ -114,8 +88,6 @@ services:
       MEDIA_S3_FORCE_PATH_STYLE: ${MEDIA_S3_FORCE_PATH_STYLE:-true}
     depends_on:
       s3-init:
-        condition: service_completed_successfully
-      photos-init:
         condition: service_completed_successfully
     expose:
       - "3000"
