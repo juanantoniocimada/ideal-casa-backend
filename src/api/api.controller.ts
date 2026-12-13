@@ -78,6 +78,13 @@ export class ApiController {
   @Get('media/:id')
   async media(@Param('id', ParseIntPipe) id: number, @Res({ passthrough: true }) response: Response) {
     const image = this.api.findImage(id) as Record<string, unknown>;
+    if (this.api.mediaS3Enabled()) {
+      const key = image.storage_key || image.original_path;
+      if (!key) throw new BadRequestException('La ruta de la imagen no está disponible en este servidor.');
+      const object = await this.api.readS3Media(String(key));
+      response.type(object.contentType ?? path.extname(String(key)));
+      return new StreamableFile(object.body);
+    }
     if (image.storage_key) {
       const root = path.resolve(process.env.MEDIA_ROOT ?? path.resolve(process.cwd(), 'media'));
       const file = path.resolve(root, String(image.storage_key));

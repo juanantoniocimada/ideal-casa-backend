@@ -18,6 +18,7 @@ async function bootstrap() {
   const origin = process.env.FRONTEND_ORIGIN;
   if (origin) app.enableCors({ origin: origin.split(',').map((item) => item.trim()), methods: ['GET', 'POST', 'PATCH', 'DELETE'], credentials: false });
   const port = Number(process.env.PORT ?? 3000);
-  await app.listen(port, '127.0.0.1');
+  const host = process.env.HOST ?? '127.0.0.1';
+  await app.listen(port, host);
 }
 bootstrap();

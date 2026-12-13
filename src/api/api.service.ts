@@ -10,6 +10,8 @@ import { SQLITE } from '../database/database.module';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import type { Readable } from 'node:stream';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
 type Row = Record<string, unknown>;
 type FeatureInput = {
@@ -36,6 +38,8 @@ const SORT_COLUMNS: Record<string, string> = {
 
 @Injectable()
 export class ApiService {
+  private s3ClientInstance?: S3Client;
+
   constructor(@Inject(SQLITE) private readonly db: Database.Database) {}
 
   listCategories() {
@@ -310,15 +314,8 @@ export class ApiService {
     this.ensureProperty(propertyId);
     if (!file.buffer || !this.validImage(file.buffer, file.mimetype)) throw new BadRequestException('Archivo de imagen no válido.');
     const extension = this.imageExtension(file.mimetype);
-    const root = path.resolve(process.env.MEDIA_ROOT ?? path.resolve(process.cwd(), 'media'));
-    await mkdir(root, { recursive: true });
     const key = `uploads/${randomUUID()}.${extension}`;
-    const destination = this.safeMediaPath(root, key);
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    await mkdir(path.dirname(destination), { recursive: true });
-    const { writeFile } = await import('node:fs/promises');
-    await writeFile(temporary, file.buffer, { flag: 'wx' });
-    try {
+    const insertImage = () => {
       const transaction = this.db.transaction(() => {
         const max = this.db.prepare('SELECT COALESCE(MAX(position), 0) AS maxPosition FROM property_images WHERE property_id=?').get(propertyId) as { maxPosition: number };
         this.db.prepare('UPDATE property_images SET is_cover=0 WHERE property_id=?').run(propertyId);
@@ -328,8 +325,28 @@ export class ApiService {
         ).run(propertyId, key, max.maxPosition + 1, max.maxPosition === 0 ? 1 : 0);
         return Number(result.lastInsertRowid);
       });
+      return transaction();
+    };
+    if (this.mediaS3Enabled()) {
+      await this.putS3Object(key, file.buffer, file.mimetype);
+      try {
+        const id = insertImage();
+        return this.getProperty(propertyId).data.images.find((image: Row) => image.id === id);
+      } catch (error) {
+        await this.deleteS3Object(key).catch(() => undefined);
+        throw error;
+      }
+    }
+    const root = path.resolve(process.env.MEDIA_ROOT ?? path.resolve(process.cwd(), 'media'));
+    await mkdir(root, { recursive: true });
+    const destination = this.safeMediaPath(root, key);
+    const temporary = `${destination}.${randomUUID()}.tmp`;
+    await mkdir(path.dirname(destination), { recursive: true });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(temporary, file.buffer, { flag: 'wx' });
+    try {
       await rename(temporary, destination);
-      const id = transaction();
+      const id = insertImage();
       return this.getProperty(propertyId).data.images.find((image: Row) => image.id === id);
     } catch (error) {
       await rm(temporary, { force: true });
@@ -365,8 +382,12 @@ export class ApiService {
     });
     transaction();
     if (image.storage_key) {
-      const root = path.resolve(process.env.MEDIA_ROOT ?? path.resolve(process.cwd(), 'media'));
-      await rm(this.safeMediaPath(root, image.storage_key), { force: true });
+      if (this.mediaS3Enabled()) {
+        await this.deleteS3Object(image.storage_key);
+      } else {
+        const root = path.resolve(process.env.MEDIA_ROOT ?? path.resolve(process.cwd(), 'media'));
+        await rm(this.safeMediaPath(root, image.storage_key), { force: true });
+      }
     }
     return { deleted: true, imageId };
   }
@@ -375,6 +396,58 @@ export class ApiService {
     const image = this.db.prepare('SELECT * FROM property_images WHERE id=?').get(imageId) as Row | undefined;
     if (!image) throw new NotFoundException('Imagen no encontrada.');
     return image;
+  }
+
+  mediaS3Enabled() {
+    return Boolean(process.env.MEDIA_S3_ENDPOINT);
+  }
+
+  async readS3Media(key: string): Promise<{ body: Readable; contentType?: string }> {
+    try {
+      const result = await this.s3().send(new GetObjectCommand({ Bucket: this.s3Config().bucket, Key: key }));
+      if (!result.Body) throw new NotFoundException('Imagen no encontrada.');
+      return { body: result.Body as unknown as Readable, contentType: result.ContentType };
+    } catch (error) {
+      const candidate = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+      if (candidate?.name === 'NoSuchKey' || candidate?.$metadata?.httpStatusCode === 404) {
+        throw new NotFoundException('Imagen no encontrada.');
+      }
+      throw error;
+    }
+  }
+
+  private s3Config() {
+    return {
+      endpoint: process.env.MEDIA_S3_ENDPOINT,
+      bucket: process.env.MEDIA_S3_BUCKET ?? 'ideal-casa-media',
+      region: process.env.MEDIA_S3_REGION ?? 'us-east-1',
+      accessKeyId: process.env.MEDIA_S3_ACCESS_KEY_ID,
+      secretAccessKey: process.env.MEDIA_S3_SECRET_ACCESS_KEY,
+      forcePathStyle: process.env.MEDIA_S3_FORCE_PATH_STYLE !== 'false',
+    };
+  }
+
+  private s3() {
+    if (!this.s3ClientInstance) {
+      const config = this.s3Config();
+      this.s3ClientInstance = new S3Client({
+        endpoint: config.endpoint,
+        region: config.region,
+        forcePathStyle: config.forcePathStyle,
+        credentials: config.accessKeyId && config.secretAccessKey
+          ? { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey }
+          : undefined,
+      });
+    }
+    return this.s3ClientInstance;
+  }
+
+  private async putS3Object(key: string, body: Buffer, contentType: string) {
+    await this.s3().send(new PutObjectCommand({ Bucket: this.s3Config().bucket, Key: key, Body: body, ContentType: contentType }));
+  }
+
+  private async deleteS3Object(key: string) {
+    await this.s3().send(new DeleteObjectCommand({ Bucket: this.s3Config().bucket, Key: key }));
   }
 
   private serializeProperty(row: Row) {
