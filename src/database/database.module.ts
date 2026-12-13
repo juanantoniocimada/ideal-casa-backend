@@ -23,6 +23,10 @@ export const SQLITE = DB;
             password: DB_PASSWORD,
             database: DB_NAME,
             namedPlaceholders: true,
+            // MySQL 8 (Dokploy) usa caching_sha2_password: sin TLS hay que
+            // permitir recuperar la clave pública RSA en el primer login
+            // (la conexión va por la red interna dokploy-network).
+            allowPublicKeyRetrieval: true,
             connectionLimit: 10,
             decimalNumbers: true,
           });
