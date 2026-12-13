@@ -120,14 +120,17 @@ services:
     expose:
       - "3000"
     # DEC-003: router propio con basic auth (middleware global de Dokploy
-    # ideal-casa-admin-auth) y prioridad 100 sobre el router del dominio:
-    # solo /api/v1/admin exige credenciales; el resto de la API es público.
+    # ideal-casa-admin-auth@file) y prioridad 1000: solo /api/v1/admin exige
+    # credenciales; el resto de la API es público. La prioridad debe superar
+    # la longitud de la regla (110), que es la prioridad por defecto de
+    # cualquier router duplicado sin middleware para el mismo Host+Path.
     # El host es el dominio temporal asignado por Dokploy para este DEV.
     labels:
       - "traefik.http.routers.ideal-casa-admin-web.rule=Host(`compose-synthesize-back-end-application--1001bc-72-62-45-181.traefik.me`) && PathPrefix(`/api/v1/admin`)"
       - "traefik.http.routers.ideal-casa-admin-web.entrypoints=web"
       - "traefik.http.routers.ideal-casa-admin-web.middlewares=ideal-casa-admin-auth@file"
-      - "traefik.http.routers.ideal-casa-admin-web.priority=100"
+      - "traefik.http.routers.ideal-casa-admin-web.priority=1000"
+      - "traefik.http.routers.ideal-casa-admin-web.service=ideal-casa-admin-web"
       - "traefik.http.services.ideal-casa-admin-web.loadbalancer.server.port=3000"
     networks:
       - ideal-casa-dev
