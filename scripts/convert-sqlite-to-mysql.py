@@ -63,8 +63,11 @@ def mysql_type(sqlite_type: str, is_single_int_pk: bool, pk_or_indexed: bool) ->
     if base == "BLOB":
         return "BLOB"
     if base == "TEXT":
-        return "VARCHAR(512)" if pk_or_indexed else "LONGTEXT"
-    return "VARCHAR(512)"
+        # VARCHAR(191): deja los índices compuestos por debajo del límite
+        # InnoDB de 3072 bytes en utf8mb4 (512 fallaba con ERROR 1071).
+        # Las longitudes reales de la semilla en columnas PK/indexadas <= 19.
+        return "VARCHAR(191)" if pk_or_indexed else "LONGTEXT"
+    return "VARCHAR(191)"
 
 
 def main() -> int:
