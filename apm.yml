@@ -1,0 +1,20 @@
+name: ideal-casa
+version: 1.0.0
+description: Workspace Ideal Casa (backend/frontend/admin/database + AI-DLC)
+author: JUAN ANTONIO DURÁN
+# Which agent platforms to deploy to.
+# Resolution order: --target flag > this field > 'apm config set target'
+# > auto-detect from filesystem.
+# Accepted values: agent-skills, antigravity, claude, codex, copilot, cursor, gemini, grok-bot, grok-build, hermes, kiro, opencode, pi, windsurf
+targets:
+  - copilot
+  - opencode
+dependencies:
+  apm: []
+  mcp:
+    - name: hostinger
+      registry: false
+      transport: http
+      url: https://mcp.hostinger.com
+includes: auto
+scripts: {}

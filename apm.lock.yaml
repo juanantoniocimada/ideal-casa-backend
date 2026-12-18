@@ -1,0 +1,38 @@
+lockfile_version: '1'
+apm_version: 0.42.0
+manifest_targets:
+- copilot
+- opencode
+dependencies: []
+deployments:
+- kind: uri
+  target: mcp
+  value: hostinger
+  runtime: copilot
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:520a9bc0bd3b8ab109a674402c66fe2c3952e1973d140a02c9d8e766379d2533
+- kind: uri
+  target: mcp
+  value: hostinger
+  runtime: opencode
+  scope: project
+  owners:
+  - .
+  active_owner: .
+  content_hash: sha256:daac9ef1a6723088962235c46df672baa09e688582887d045b3f91c2ad7b9e7f
+mcp_servers:
+- hostinger
+mcp_configs:
+  hostinger:
+    name: hostinger
+    transport: http
+    registry: false
+    url: https://mcp.hostinger.com
+mcp_target_servers:
+  copilot:
+  - hostinger
+  opencode:
+  - hostinger
