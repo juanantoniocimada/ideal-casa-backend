@@ -173,7 +173,7 @@ export class ApiService {
     for (const slug of parts) {
       current = await this.db.get<Row>(
         `SELECT id, parent_id AS parentId, name_original AS name, slug_original AS slug
-         FROM categories WHERE slug_original = ? ${parentId === null ? 'AND parent_id IS NULL' : 'AND parent_id = ?'}
+         FROM categories WHERE slug_original = ? ${parentId === null ? 'AND (parent_id = 2 OR parent_id IS NULL OR parent_id = 1)' : 'AND parent_id = ?'}
          ORDER BY id LIMIT 1`,
         ...(parentId === null ? [slug] : [slug, parentId]),
       );
