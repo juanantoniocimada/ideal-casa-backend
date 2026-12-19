@@ -580,6 +580,31 @@ export class ApiService {
     };
   }
 
+  private async categoryDescendantIds(categoryId: number) {
+    const rows = await this.db.all<{ id: number; parent_id: number | null }>(
+      'SELECT id, parent_id FROM categories',
+    );
+    const children = new Map<number, number[]>();
+    for (const row of rows) {
+      const parent = row.parent_id === null ? null : Number(row.parent_id);
+      if (parent === null) continue;
+      const list = children.get(parent) ?? [];
+      list.push(Number(row.id));
+      children.set(parent, list);
+    }
+    const result: number[] = [];
+    const queue = [categoryId];
+    const seen = new Set<number>();
+    while (queue.length) {
+      const current = queue.shift() as number;
+      if (seen.has(current)) continue;
+      seen.add(current);
+      result.push(current);
+      for (const child of children.get(current) ?? []) queue.push(child);
+    }
+    return result;
+  }
+
   private async buildWhere(query: Record<string, unknown>, admin: boolean, includeDisabledFilters = false) {
     const clauses: string[] = [];
     const params: unknown[] = [];
@@ -595,8 +620,10 @@ export class ApiService {
     }
     if (query.categoryId !== undefined) {
       const categoryId = this.positiveInteger(query.categoryId, 1, 'categoryId');
-      clauses.push('EXISTS (SELECT 1 FROM property_categories pc WHERE pc.property_id = p.id AND pc.category_id = ?)');
-      params.push(categoryId);
+      const ids = await this.categoryDescendantIds(categoryId);
+      const placeholders = ids.map(() => '?').join(', ');
+      clauses.push(`EXISTS (SELECT 1 FROM property_categories pc WHERE pc.property_id = p.id AND pc.category_id IN (${placeholders}))`);
+      params.push(...ids);
     }
     for (const [key, column, comparator] of [
       ['minPrice', 'p.price_source', '>='], ['maxPrice', 'p.price_source', '<='],
