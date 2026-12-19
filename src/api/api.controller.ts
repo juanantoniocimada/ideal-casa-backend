@@ -33,6 +33,11 @@ export class ApiController {
   @ApiOperation({ summary: 'Listar categorías inmobiliarias' })
   async categories() { return { data: await this.api.listCategories() }; }
 
+  @Get('categories/by-path')
+  @ApiOperation({ summary: 'Resolver una categoría por su ruta legacy de slugs' })
+  @ApiQuery({ name: 'path', required: true, type: String, description: 'Ruta tipo pisos-ronda/alquilar-piso-ronda' })
+  categoryByPath(@Query('path') pathValue: string) { return this.api.getCategoryByPath(String(pathValue ?? '')); }
+
   @Get('filters')
   @ApiOperation({ summary: 'Listar filtros públicos disponibles' })
   async filters() { return { data: await this.api.listFilters() }; }
@@ -66,6 +71,7 @@ export class ApiController {
   @ApiQuery({ name: 'maxBuiltAreaM2', required: false, type: Number })
   @ApiQuery({ name: 'minPlotAreaM2', required: false, type: Number })
   @ApiQuery({ name: 'maxPlotAreaM2', required: false, type: Number })
+  @ApiQuery({ name: 'categoryId', required: false, type: Number, description: 'Filtra por categoría exacta (relación property_categories).' })
   @ApiQuery({ name: 'filters[bedrooms]', required: false, type: Number, description: 'Filtro dinámico de dormitorios.' })
   @ApiQuery({ name: 'filters[bathrooms]', required: false, type: Number, description: 'Filtro dinámico de baños.' })
   @ApiQuery({ name: 'filters[elevator]', required: false, type: Boolean, description: 'Filtro dinámico de ascensor.' })

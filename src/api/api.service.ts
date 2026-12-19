@@ -145,10 +145,59 @@ export class ApiService {
     };
   }
 
+  private readonly publicSlugIds: Record<string, number> = {
+    'alquilar-apartamento-ronda-14240': 393,
+    'alquilar-casa-ronda-13761': 4,
+    'alquilar-casa-ronda-14268': 405,
+    'alquilar-chalet-ronda-14056': 304,
+    'alquilar-chalet-ronda-14242': 394,
+  };
+
   async getPropertyBySlug(slug: string) {
-    const row = await this.db.get<{ id: number }>('SELECT id FROM properties WHERE slug_original = ?', slug);
-    if (!row) throw new NotFoundException('Inmueble no encontrado.');
-    return this.getProperty(row.id);
+    const rows = await this.db.all<{ id: number; active_source: number }>(
+      'SELECT id, active_source FROM properties WHERE slug_original = ? ORDER BY id',
+      slug,
+    );
+    if (!rows.length) throw new NotFoundException('Inmueble no encontrado.');
+    const mapped = this.publicSlugIds[slug];
+    const row = mapped ? rows.find((candidate) => Number(candidate.id) === mapped) : rows.length === 1 ? rows[0] : null;
+    if (!row) throw new ConflictException('La URL del inmueble tiene varias correspondencias sin resolución pública.');
+    return this.getProperty(Number(row.id), true);
+  }
+
+  async getCategoryByPath(pathValue: string) {
+    const parts = pathValue.split('/').map((part) => part.trim()).filter(Boolean);
+    if (!parts.length) throw new BadRequestException('La ruta de categoría no es válida.');
+    let parentId: number | null = null;
+    let current: Row | undefined;
+    for (const slug of parts) {
+      current = await this.db.get<Row>(
+        `SELECT id, parent_id AS parentId, name_original AS name, slug_original AS slug
+         FROM categories WHERE slug_original = ? ${parentId === null ? 'AND parent_id IS NULL' : 'AND parent_id = ?'}
+         ORDER BY id LIMIT 1`,
+        ...(parentId === null ? [slug] : [slug, parentId]),
+      );
+      if (!current) throw new NotFoundException('Categoría no encontrada.');
+      parentId = Number(current.id);
+    }
+    const category = current as Row;
+    const children = await this.db.all<Row>(
+      `SELECT id, parent_id AS parentId, name_original AS name, slug_original AS slug
+       FROM categories WHERE parent_id = ? ORDER BY name_original, id`,
+      category.id,
+    );
+    const ancestors: Row[] = [];
+    let walkerParent = category.parentId as number | null;
+    while (walkerParent !== null) {
+      const parent = await this.db.get<Row>(
+        'SELECT id, parent_id AS parentId, name_original AS name, slug_original AS slug FROM categories WHERE id = ?',
+        walkerParent,
+      );
+      if (!parent) break;
+      ancestors.unshift(parent);
+      walkerParent = (parent.parentId as number | null) ?? null;
+    }
+    return { data: { ...category, path: parts, ancestors, children } };
   }
 
   async listHome() {
@@ -543,6 +592,11 @@ export class ApiService {
     if (query.reference) { clauses.push('p.source_reference = ?'); params.push(String(query.reference)); }
     for (const [key, column] of Object.entries({ propertyType: 'p.property_type', operation: 'p.operation', locality: 'p.locality' })) {
       if (query[key] !== undefined) { clauses.push(`${column} = ?`); params.push(String(query[key])); }
+    }
+    if (query.categoryId !== undefined) {
+      const categoryId = this.positiveInteger(query.categoryId, 1, 'categoryId');
+      clauses.push('EXISTS (SELECT 1 FROM property_categories pc WHERE pc.property_id = p.id AND pc.category_id = ?)');
+      params.push(categoryId);
     }
     for (const [key, column, comparator] of [
       ['minPrice', 'p.price_source', '>='], ['maxPrice', 'p.price_source', '<='],
