@@ -50,6 +50,29 @@ export class ApiController {
   @ApiOperation({ summary: 'Obtener los datos públicos de la inmobiliaria' })
   async agency() { return { data: await this.api.getAgency() }; }
 
+  @Get('admin/home-featured-text')
+  @ApiOperation({ summary: 'Obtener el texto de portada bajo destacados' })
+  async getHomeFeaturedText() { return { data: await this.api.getHomeFeaturedText() }; }
+
+  @Patch('admin/home-featured-text')
+  @ApiOperation({ summary: 'Actualizar el texto de portada bajo destacados' })
+  async updateHomeFeaturedText(@Body() body: any) {
+    return { data: await this.api.updateHomeFeaturedText(String(body?.value ?? '')) };
+  }
+
+  @Get('admin/featured-properties')
+  @ApiOperation({ summary: 'Listar inmuebles con estado destacado para administración' })
+  async featuredAdmin() { return { data: await this.api.listFeaturedAdmin() }; }
+
+  @Patch('admin/properties/:id/featured')
+  @ApiOperation({ summary: 'Marcar o desmarcar un inmueble como destacado' })
+  async setFeatured(@Param('id', ParseIntPipe) id: number, @Body() body: any) {
+    const isFeatured = Boolean(body?.isFeatured);
+    const featuredPosition = body?.featuredPosition === null || body?.featuredPosition === undefined || body?.featuredPosition === ''
+      ? null : Number(body.featuredPosition);
+    return this.api.setPropertyFeatured(id, isFeatured, Number.isFinite(featuredPosition as number) ? (featuredPosition as number) : null);
+  }
+
   @Get('properties/by-slug/:slug')
   @ApiOperation({ summary: 'Buscar inmueble por su slug original' })
   bySlug(@Param('slug') slug: string) { return this.api.getPropertyBySlug(slug); }

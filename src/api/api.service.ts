@@ -201,19 +201,56 @@ export class ApiService {
   }
 
   async listHome() {
-    const rows = await this.db.all<Row>('SELECT * FROM home_sections WHERE is_published = 1 ORDER BY sort_order, id');
+    const featured = await this.db.all<Row>(
+      `SELECT * FROM properties WHERE active_source = 1 AND is_featured = 1 ORDER BY featured_position IS NULL, featured_position, id`,
+    );
     const data: Row[] = [];
-    for (const row of rows) {
-      const criteria = this.parseJson(row.criteria_json as string, {});
-      const results = await this.listProperties(this.homeCriteriaQuery(criteria), false, true);
-      data.push({
-        id: row.id,
-        title: row.title,
-        sortOrder: row.sort_order,
-        properties: results.data,
-      });
+    for (const row of featured) {
+      const property = this.serializeProperty(row);
+      const cover = await this.db.get<Row>(
+        `SELECT id, original_path AS originalPath, storage_key AS storageKey,
+                position, is_cover AS isCover
+         FROM property_images WHERE property_id = ?
+         ORDER BY is_cover DESC, position, id LIMIT 1`,
+        row.id,
+      );
+      data.push({ ...property, coverImage: cover ? this.serializeImage(cover) : null });
     }
-    return { data };
+    const content = await this.db.get<Row>("SELECT value FROM site_content WHERE key = 'home_featured_text'");
+    return { data, featuredText: (content?.value as string) ?? '' };
+  }
+
+  async getHomeFeaturedText() {
+    const content = await this.db.get<Row>("SELECT value FROM site_content WHERE key = 'home_featured_text'");
+    return { key: 'home_featured_text', value: (content?.value as string) ?? '' };
+  }
+
+  async updateHomeFeaturedText(value: string) {
+    const text = String(value ?? '');
+    await this.db.run(
+      "INSERT INTO site_content(key,value,updated_at) VALUES('home_featured_text',?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
+      text,
+    );
+    return this.getHomeFeaturedText();
+  }
+
+  async listFeaturedAdmin() {
+    const rows = await this.db.all<Row>(
+      `SELECT id, source_reference AS reference, title_original AS title, is_featured AS isFeatured, featured_position AS featuredPosition
+       FROM properties ORDER BY is_featured DESC, featured_position IS NULL, featured_position, id`,
+    );
+    return rows;
+  }
+
+  async setPropertyFeatured(id: number, isFeatured: boolean, featuredPosition: number | null) {
+    await this.ensureProperty(this.db, id);
+    await this.db.run(
+      'UPDATE properties SET is_featured = ?, featured_position = ? WHERE id = ?',
+      isFeatured ? 1 : 0,
+      featuredPosition,
+      id,
+    );
+    return this.getProperty(id, true);
   }
 
   async createProperty(input: Row) {
@@ -565,6 +602,8 @@ export class ApiService {
       plotAreaM2: row.plot_area_m2,
       shortDescriptionOriginal: row.short_description_original,
       descriptionOriginal: row.description_original,
+      isFeatured: Boolean(row.is_featured),
+      featuredPosition: row.featured_position == null ? null : Number(row.featured_position),
     };
   }
 
