@@ -216,21 +216,23 @@ export class ApiService {
       );
       data.push({ ...property, coverImage: cover ? this.serializeImage(cover) : null });
     }
-    const content = await this.db.get<Row>("SELECT value FROM site_content WHERE key = 'home_featured_text'");
+    const content = await this.db.get<Row>("SELECT value FROM site_content WHERE `key` = 'home_featured_text'");
     return { data, featuredText: (content?.value as string) ?? '' };
   }
 
   async getHomeFeaturedText() {
-    const content = await this.db.get<Row>("SELECT value FROM site_content WHERE key = 'home_featured_text'");
+    const content = await this.db.get<Row>("SELECT value FROM site_content WHERE `key` = 'home_featured_text'");
     return { key: 'home_featured_text', value: (content?.value as string) ?? '' };
   }
 
   async updateHomeFeaturedText(value: string) {
     const text = String(value ?? '');
-    await this.db.run(
-      "INSERT INTO site_content(key,value,updated_at) VALUES('home_featured_text',?,CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP",
-      text,
-    );
+    const existing = await this.db.get<Row>("SELECT `key` FROM site_content WHERE `key` = 'home_featured_text'");
+    if (existing) {
+      await this.db.run("UPDATE site_content SET value = ?, updated_at = CURRENT_TIMESTAMP WHERE `key` = 'home_featured_text'", text);
+    } else {
+      await this.db.run("INSERT INTO site_content(\`key\`,value,updated_at) VALUES('home_featured_text',?,CURRENT_TIMESTAMP)", text);
+    }
     return this.getHomeFeaturedText();
   }
 
